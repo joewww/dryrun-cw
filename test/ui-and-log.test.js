@@ -226,3 +226,77 @@ test('Contest handles sync_band_stations, set_op_mode, send_raw_text, and clear_
     assert.strictEqual(Tst.countDXStations(), 0)
     assert.ok(posted.some((m) => m.type === AudioMessage.update_pileup && m.data === 0))
 })
+
+// ── Station.SendMsg(None), N1mmLog.editQso & serialize/restore ───────────────
+
+test('Station.SendMsg(StationMessage.None) transitions cleanly to Listening', () => {
+    const stn = new Station()
+    stn.State = Station.State.Sending
+    stn.SendMsg(StationMessage.None)
+    assert.strictEqual(stn.State, Station.State.Listening)
+})
+
+test('N1mmLog.editQso updates fields, re-verifies against stored actuals, and recalculates dupes', () => {
+    const log = new N1mmLog('DJ1TF', 'wpx')
+    const q1 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '43' })
+    log.checkQso({ call: 'K1LZ', NR: 42, RST: 599, wpm: 30 })
+    assert.strictEqual(q1.errorType, 'EXCH')
+    assert.strictEqual(log.verifiedScore, 0)
+
+    // Fix busted serial number -> becomes OK and updates verified score
+    const updated = log.editQso(q1.id, { rcvEx1: '42' })
+    assert.ok(updated)
+    assert.strictEqual(q1.rcvEx1, '042')
+    assert.strictEqual(q1.check, CheckStatus.OK)
+    assert.strictEqual(log.verifiedScore, 3)
+
+    // Log a dupe, then edit its callsign to a unique station -> no longer dupe
+    const q2 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14026000, rcvRst: '599', rcvNr: '15' })
+    assert.strictEqual(q2.isDupe, true)
+    assert.strictEqual(q2.check, CheckStatus.DUP)
+
+    log.editQso(q2.id, { call: 'W3LPL' })
+    assert.strictEqual(q2.isDupe, false)
+    assert.strictEqual(q2.call, 'W3LPL')
+    assert.strictEqual(q2.check, CheckStatus.NIL)
+    assert.strictEqual(log.rawQsoCount, 2)
+
+    // Invalid call edit is rejected without modifying existing QSO
+    assert.strictEqual(log.editQso(q2.id, { call: 'X' }), null)
+    assert.strictEqual(q2.call, 'W3LPL')
+})
+
+test('N1mmLog.editQso fixes busted callsign and CWT two-field exchange', () => {
+    const log = new N1mmLog('DJ1TF', 'cwt')
+    const q = log.addQso({ call: 'DL6KWA', band: '20m', freqHz: 14032000, rcvEx1: 'AXEL', rcvEx2: '618' })
+    log.checkQso({ call: 'DL6KVA', Ex: ['AXEL', '619'], wpm: 28 })
+    assert.strictEqual(q.errorType, 'CALL')
+
+    log.editQso(q.id, { call: 'DL6KVA', rcvEx1: 'AXEL', rcvEx2: '619' })
+    assert.strictEqual(q.errorType, 'OK')
+    assert.strictEqual(q.check, CheckStatus.OK)
+    assert.strictEqual(q.rcvDisplay, 'AXEL 619')
+})
+
+test('N1mmLog.serialize and restore round-trip QSOs, counters, scores, and verification data', () => {
+    const log = new N1mmLog('DJ1TF', 'wpx')
+    const q1 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '43' })
+    log.checkQso({ call: 'K1LZ', NR: 42, RST: 599, wpm: 30 })
+
+    const snapshot = JSON.parse(JSON.stringify(log.serialize()))
+    const restored = new N1mmLog('T3ST', 'wpx')
+    assert.strictEqual(restored.restore(null), false)
+    assert.strictEqual(restored.restore(snapshot), true)
+
+    assert.strictEqual(restored.myCall, 'DJ1TF')
+    assert.strictEqual(restored.nextSerial, log.nextSerial)
+    assert.strictEqual(restored.qsos.length, 1)
+    assert.strictEqual(restored.rawScore, log.rawScore)
+    assert.strictEqual(restored.qsos[0].errorType, 'EXCH')
+
+    // Editing a restored QSO still re-verifies against persisted _verData
+    restored.editQso(q1.id, { rcvEx1: '42' })
+    assert.strictEqual(restored.qsos[0].check, CheckStatus.OK)
+    assert.strictEqual(restored.verifiedScore, 3)
+})
+

@@ -21,6 +21,7 @@ import { buildFitLayout } from "./ui/layout-builder.js"
 import { bindGlobalKeys } from "./ui/keyboard.js"
 
 const SETTINGS_KEY = 'n1mm_web_settings_v2'
+const SESSION_KEY = 'dryrun_cw_session_v1'
 
 const FALLBACK_CALLS = [
     'K1LZ', 'W3LPL', 'N1MM', 'K3LR', 'W1AW', 'AA3B', 'N2NT', 'K1TTT', 'W6YX', 'N6TV',
@@ -145,9 +146,64 @@ export class N1mmApp {
         }
     }
 
+    _saveSession() {
+        try {
+            if (this.log.qsos.length === 0 && !(this.elapsedSec > 0)) {
+                localStorage.removeItem(SESSION_KEY)
+                return
+            }
+            const payload = {
+                version: 1,
+                elapsedSec: Math.max(0, Math.floor(this.elapsedSec || 0)),
+                bandId: this.bandManager.bandId,
+                vfoHz: this.bandManager.vfoHz,
+                log: this.log.serialize(),
+            }
+            localStorage.setItem(SESSION_KEY, JSON.stringify(payload))
+            this._lastSessionSaveMs = Date.now()
+        } catch {
+            // ignore storage errors
+        }
+    }
+
+    _clearSession() {
+        try {
+            localStorage.removeItem(SESSION_KEY)
+        } catch {
+            // ignore
+        }
+    }
+
+    _restoreSession() {
+        try {
+            const raw = localStorage.getItem(SESSION_KEY)
+            if (!raw) return false
+            const saved = JSON.parse(raw)
+            if (!saved?.log || saved.log.contestId !== this.settings.contestId) return false
+            const hasData = (Array.isArray(saved.log.qsos) && saved.log.qsos.length > 0) || (saved.elapsedSec > 0)
+            if (!hasData) return false
+            if (!this.log.restore(saved.log)) return false
+            if (Number.isFinite(saved.elapsedSec) && saved.elapsedSec >= 0) {
+                this.elapsedSec = Math.min(saved.elapsedSec, this.settings.durationMin * 60)
+            }
+            if (saved.bandId && Number.isFinite(saved.vfoHz)) {
+                this.bandManager.setVfo(saved.vfoHz, saved.bandId)
+            }
+            this.bandManager.syncWorkedSet(this.log.workedBandCalls)
+            const qsoCount = this.log.qsos.length
+            this.statusMsg = qsoCount > 0
+                ? `Restored saved session (${qsoCount} QSO${qsoCount === 1 ? '' : 's'}) — Click ▶ Run Sim or press F1 to resume`
+                : 'Restored saved session — Click ▶ Run Sim or press F1 to resume'
+            return true
+        } catch {
+            return false
+        }
+    }
+
     async init() {
         await Promise.all([this._loadCallsFile(), this._loadCwtFile()])
         this.bandManager.resetAll()
+        this._restoreSession()
         this.cluster.seedInitialSpots()
 
         const desktopEl = document.getElementById('desktop')
@@ -172,6 +228,12 @@ export class N1mmApp {
         this._bindTaskbarControls()
         this._bindGlobalKeys()
         this._renderAll()
+
+        window.addEventListener('beforeunload', () => {
+            if (this.log.qsos.length > 0 || this.elapsedSec > 0) {
+                this._saveSession()
+            }
+        })
 
         // Background tick & spectrum animation loops
         this._tickTimer = window.setInterval(() => this._onTick(), 500)
@@ -283,7 +345,7 @@ export class N1mmApp {
         // 1. Entry Window (Top Center)
         this.windowManager.register({
             id: 'entry',
-            title: `N1MM+ Entry — ${formatFreqKhz(this.bandManager.vfoHz, 2)} CW`,
+            title: `DryRun Entry — ${formatFreqKhz(this.bandManager.vfoHz, 2)} CW`,
             icon: '📻',
             closable: false,
             minWidth: 485,
@@ -433,6 +495,7 @@ export class N1mmApp {
         this.log.onChange(() => {
             this.bandManager.syncWorkedSet(this.log.workedBandCalls)
             this._syncWorkletBandStations()
+            this._saveSession()
             this.renderLog()
             this.renderScore()
             this.renderBandmap()
@@ -527,6 +590,14 @@ export class N1mmApp {
             this.renderEntry()
         } catch (err) {
             console.error('Failed to start AudioWorklet:', err)
+            try {
+                this.contestNode?.disconnect()
+                this.ctx?.close()
+            } catch {
+                // ignore cleanup errors
+            }
+            this.contestNode = null
+            this.ctx = null
             this.statusMsg = `Audio error: ${err.message}`
             this.running = false
             this.renderEntry()
@@ -548,6 +619,9 @@ export class N1mmApp {
         }
         this.contestNode = null
         this.ctx = null
+        if (this.log.qsos.length > 0 || this.elapsedSec > 0) {
+            this._saveSession()
+        }
         this.statusMsg = 'Simulator stopped — click 📊 UBN to review copy accuracy'
         this.renderEntry()
     }
@@ -977,6 +1051,14 @@ export class N1mmApp {
         this.renderEntry()
     }
 
+    editQso(id, updates) {
+        const qso = this.log.editQso(id, updates)
+        if (!qso) return false
+        this.statusMsg = `Updated QSO #${qso.id}: ${qso.call} (${qso.rcvDisplay})`
+        this.renderEntry()
+        return true
+    }
+
     deleteQso(id) {
         this.log.deleteQso(id)
         this._postAudio({ type: AudioMessage.update_nr, data: this.log.nextSerial })
@@ -1025,6 +1107,7 @@ export class N1mmApp {
 
         this.log.setMyCall(myCall)
         this.log.setContest(contestId)
+        this._clearSession()
         this.macros.setContest(contestId)
         this.bandManager.setConfig({
             contestId,
@@ -1234,6 +1317,8 @@ export class N1mmApp {
                 this.stopSim()
                 this.statusMsg = `Contest time complete (${this.settings.durationMin} min)!`
                 this.openPostContestReport()
+            } else if (nowMs - (this._lastSessionSaveMs || 0) >= 5000) {
+                this._saveSession()
             }
         }
         this.bandManager.tick(nowMs, this.elapsedSec)
@@ -1278,7 +1363,7 @@ export class N1mmApp {
     _updateWindowTitles() {
         const def = getContestDef(this.settings.contestId)
         const freqStr = formatFreqKhz(this.bandManager.vfoHz, 2)
-        this.windowManager.setTitle('entry', `N1MM+ Entry — ${freqStr} CW (${def.shortName})`)
+        this.windowManager.setTitle('entry', `DryRun Entry — ${freqStr} CW (${def.shortName})`)
         this.windowManager.setTitle('bandmap', `Bandmap (${this.bandManager.bandId} CW)`)
         this.windowManager.setTitle('log', `Log (${def.name})`)
     }

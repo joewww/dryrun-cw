@@ -443,6 +443,30 @@ export class N1mmLog {
         return { check: `${CheckStatus.RST} (${expRst})`, errorType: 'EXCH' }
     }
 
+    _formatQsoFields({ rcvRst = '599', rcvEx1 = '', rcvEx2 = '' }) {
+        const cleanRst = String(rcvRst || '599').trim().toUpperCase() || '599'
+        const ex1Raw = String(rcvEx1 || '').trim().toUpperCase()
+        const ex2Raw = String(rcvEx2 || '').trim().toUpperCase()
+        let formattedEx1 = ex1Raw
+        const formattedEx2 = ex2Raw
+
+        if (this.contestId === 'wpx') {
+            const nrNum = parseInt(ex1Raw, 10)
+            formattedEx1 = Number.isFinite(nrNum) && nrNum > 0
+                ? String(nrNum).padStart(nrNum > 999 ? 4 : 3, '0')
+                : ex1Raw
+        } else if (this.contestId === 'cqww') {
+            const zNum = parseInt(ex1Raw, 10)
+            formattedEx1 = Number.isFinite(zNum) && zNum > 0 ? String(zNum).padStart(2, '0') : ex1Raw
+        }
+
+        const rcvDisplay = this.contestId === 'cwt'
+            ? `${formattedEx1} ${formattedEx2}`.trim()
+            : `${cleanRst} ${formattedEx1}`.trim()
+
+        return { rcvRst: cleanRst, rcvEx1: formattedEx1, rcvEx2: formattedEx2, rcvDisplay }
+    }
+
     _applyVerificationToQso(qso, data) {
         if (qso.isDupe) {
             qso.check = CheckStatus.DUP
@@ -450,6 +474,13 @@ export class N1mmLog {
             return
         }
         const actualCall = String(data?.call || '').toUpperCase().trim()
+        qso._verData = data ? {
+            call: actualCall,
+            NR: data.NR,
+            RST: data.RST,
+            Ex: Array.isArray(data.Ex) ? [...data.Ex] : undefined,
+            wpm: data.wpm,
+        } : null
         qso.actualCall = actualCall
         qso.actualExch = this._formatActualExch(data)
         if (typeof data?.wpm === 'number') qso.dxWpm = data.wpm
@@ -515,10 +546,106 @@ export class N1mmLog {
         if (this._pendingVerifications.length > 25) this._pendingVerifications.shift()
     }
 
+    editQso(id, updates = {}) {
+        const qso = this.qsos.find((q) => q.id === id)
+        if (!qso) return null
+
+        const cleanCall = updates.call !== undefined
+            ? String(updates.call || '').toUpperCase().trim()
+            : qso.call
+        if (!cleanCall || cleanCall.length < 2) return null
+
+        const formatted = this._formatQsoFields({
+            rcvRst: updates.rcvRst !== undefined ? updates.rcvRst : qso.rcvRst,
+            rcvEx1: updates.rcvEx1 !== undefined ? updates.rcvEx1 : qso.rcvEx1,
+            rcvEx2: updates.rcvEx2 !== undefined ? updates.rcvEx2 : qso.rcvEx2,
+        })
+
+        qso.call = cleanCall
+        qso.rcvRst = formatted.rcvRst
+        qso.rcvEx1 = formatted.rcvEx1
+        qso.rcvEx2 = formatted.rcvEx2
+        qso.rcvNr = formatted.rcvEx1
+        qso.rcvDisplay = formatted.rcvDisplay
+
+        // Recompute dupe status first so verification knows if this QSO is a dupe
+        if (qso.check === CheckStatus.DUP) {
+            qso.check = CheckStatus.NIL
+            qso.errorType = 'NIL'
+        }
+        this._rebuildStats()
+
+        if (!qso.isDupe) {
+            if (qso._verData) {
+                this._applyVerificationToQso(qso, qso._verData)
+            } else if (qso.errorType === 'NIL') {
+                const nowMs = Date.now()
+                this._pendingVerifications = this._pendingVerifications.filter((v) => (nowMs - v.ts) < 30000)
+                let pendingIdx = this._pendingVerifications.findIndex((v) => v.call === cleanCall)
+                if (pendingIdx < 0) {
+                    pendingIdx = this._pendingVerifications.findIndex((v) => levenshtein(v.call, cleanCall) <= 2)
+                }
+                if (pendingIdx >= 0) {
+                    const ver = this._pendingVerifications.splice(pendingIdx, 1)[0]
+                    this._applyVerificationToQso(qso, ver.data)
+                }
+            }
+            this._rebuildStats()
+        }
+
+        this._emit()
+        return qso
+    }
+
     deleteQso(id) {
         const idx = this.qsos.findIndex((q) => q.id === id)
         if (idx < 0) return false
         this.qsos.splice(idx, 1)
+        this._rebuildStats()
+        this._emit()
+        return true
+    }
+
+    serialize() {
+        return {
+            version: 1,
+            myCall: this.myCall,
+            contestId: this.contestId,
+            nextId: this.nextId,
+            nextSerial: this.nextSerial,
+            qsos: this.qsos.map((q) => ({
+                ...q,
+                _verData: q._verData
+                    ? { ...q._verData, Ex: Array.isArray(q._verData.Ex) ? [...q._verData.Ex] : undefined }
+                    : null,
+            })),
+        }
+    }
+
+    restore(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.qsos)) return false
+        this.contestId = getContestDef(snapshot.contestId || this.contestId).id
+        if (snapshot.myCall) {
+            this.myCall = String(snapshot.myCall).toUpperCase().trim() || this.myCall
+        }
+        let maxId = 0
+        this.qsos = snapshot.qsos
+            .filter((q) => q && typeof q.call === 'string' && q.call.trim())
+            .map((q, idx) => {
+                const id = Number.isFinite(Number(q.id)) && Number(q.id) > 0 ? Number(q.id) : (idx + 1)
+                if (id > maxId) maxId = id
+                return {
+                    ...q,
+                    id,
+                    call: String(q.call).toUpperCase().trim(),
+                    _verData: q._verData
+                        ? { ...q._verData, Ex: Array.isArray(q._verData.Ex) ? [...q._verData.Ex] : undefined }
+                        : null,
+                }
+            })
+        this.nextId = Math.max(maxId + 1, Number(snapshot.nextId) || 1)
+        this.nextSerial = Math.max(1, Number(snapshot.nextSerial) || (this.qsos.length + 1))
+        this._pendingVerifications = []
         this._rebuildStats()
         this._emit()
         return true
