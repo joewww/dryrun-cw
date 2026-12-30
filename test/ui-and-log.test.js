@@ -144,6 +144,13 @@ test('bindGlobalKeys dispatches N1MM+ shortcuts and respects modal/non-entry gua
     listener(makeKeyEvent('F1', { target: { tagName: 'INPUT', closest: () => null } }))
     assert.deepStrictEqual(calls, [['fkey', 'F1']])
 
+    // S&P '+' sends F2 (My Exchange) + logs, not F3 (TU)
+    calls.length = 0
+    app.opMode = 'SP'
+    listener(makeKeyEvent('+'))
+    await Promise.resolve()
+    assert.deepStrictEqual(calls, [['fkey', 'F2'], ['log']])
+
     // Open dialog blocks all shortcuts
     calls.length = 0
     app.dialogs.isOpen = () => true

@@ -65,6 +65,9 @@ export class N1mmApp {
         // AudioWorklet state
         this.ctx = null
         this.contestNode = null
+        this._startSimPromise = null
+        this._runAnchorFreqHz = null
+        this._runAnchorBandId = null
         this.startTimeSec = 0
         this.elapsedSec = 0
         this.liveActivity = { tx: false, runners: [], pileup: [] }
@@ -564,6 +567,17 @@ export class N1mmApp {
 
     async startSim() {
         if (this.running) return
+        if (this._startSimPromise) return this._startSimPromise
+        this._startSimPromise = this._startSimImpl()
+        try {
+            await this._startSimPromise
+        } finally {
+            this._startSimPromise = null
+        }
+    }
+
+    async _startSimImpl() {
+        if (this.running) return
         try {
             this.ctx = new (window.AudioContext || window.webkitAudioContext)({
                 sampleRate: DEFAULT.RATE,
@@ -577,6 +591,10 @@ export class N1mmApp {
             this.contestNode.connect(this.ctx.destination)
 
             this.running = true
+            if (this.opMode === 'RUN') {
+                this._runAnchorBandId = this.bandManager.bandId
+                this._runAnchorFreqHz = this.bandManager.vfoHz
+            }
             this.startTimeSec = this.ctx.currentTime - this.elapsedSec
             this.pileupCount = 0
 
@@ -739,7 +757,7 @@ export class N1mmApp {
                 break
             case AudioMessage.station_worked:
                 if (data?.call) {
-                    this.bandManager.markWorked(data.call, this.bandManager.bandId)
+                    this.bandManager.markWorked(data.call, data.band || this.bandManager.bandId)
                     this._syncWorkletBandStations()
                 }
                 break
@@ -764,6 +782,10 @@ export class N1mmApp {
 
     selectBand(bandId) {
         this.bandManager.setBand(bandId)
+        if (this.opMode === 'RUN') {
+            this._runAnchorBandId = this.bandManager.bandId
+            this._runAnchorFreqHz = this.bandManager.vfoHz
+        }
         this._onQsyCommon(true)
         this.statusMsg = `Switched to ${bandId} CW (${formatFreqKhz(this.bandManager.vfoHz, 2)} kHz)`
         this.renderEntry()
@@ -779,7 +801,7 @@ export class N1mmApp {
             this.setOpMode('SP', true)
         }
         if (movedFar) {
-            this._onQsyCommon(false)
+            this._onQsyCommon(!spottedCall)
         }
 
         if (spottedCall) {
@@ -809,10 +831,29 @@ export class N1mmApp {
     tuneBy(deltaHz) {
         const prev = this.bandManager.vfoHz
         const next = this.bandManager.tuneBy(deltaHz)
-        if (Math.abs(next - prev) > 300 && this.opMode === 'RUN') {
-            this.setOpMode('SP', true)
-            this._postAudio({ type: AudioMessage.clear_pileup })
+        if (next === prev) return
+
+        if (this.opMode === 'RUN') {
+            if (this._runAnchorBandId !== this.bandManager.bandId || this._runAnchorFreqHz == null) {
+                this._runAnchorBandId = this.bandManager.bandId
+                this._runAnchorFreqHz = prev
+            }
+            if (Math.abs(next - this._runAnchorFreqHz) > 300) {
+                this.setOpMode('SP', true)
+                this._onQsyCommon(true)
+            }
+        } else {
+            const near = this.bandManager.findStationNearVfo(180)
+            const nextFrame = near ? near.call : null
+            if (nextFrame !== this.spottedCallFrame) {
+                this.spottedCallFrame = nextFrame
+                this.myCallSent = false
+                this.callSent = false
+                this.nrSent = false
+            }
         }
+        this.statusMsg = `Tuned to ${formatFreqKhz(next, 2)} kHz (${this.bandManager.bandId})`
+        this.renderEntry()
     }
 
     _onQsyCommon(wipe) {
@@ -836,6 +877,10 @@ export class N1mmApp {
         const next = mode === 'SP' ? 'SP' : 'RUN'
         if (this.opMode === next) return
         this.opMode = next
+        if (next === 'RUN') {
+            this._runAnchorBandId = this.bandManager.bandId
+            this._runAnchorFreqHz = this.bandManager.vfoHz
+        }
         this.callSent = false
         this.nrSent = false
         this.myCallSent = false
@@ -953,7 +998,7 @@ export class N1mmApp {
         const vals = this.entryWin.getEntryValues()
 
         // N1MM+ Frequency Entry shortcut: typing e.g. "14032" or "7025.5" in Call box + Enter QSYs
-        if (vals.call && /^\d{4,5}(\.\d{1,2})?$/.test(vals.call) && !vals.exchComplete) {
+        if (vals.call && /^\d{4,5}(\.\d{1,2})?$/.test(vals.call)) {
             const freqHz = Math.round(parseFloat(vals.call) * 1000)
             const targetBand = getBandForFreqHz(freqHz)
             if (targetBand) {
@@ -1078,6 +1123,7 @@ export class N1mmApp {
         if (val !== this.prevCallSent) {
             this.callSent = false
         }
+        this.myCallSent = false
         if (this.txActive && this.running) {
             this._postAudio({ type: AudioMessage.update_call, data: val })
         }

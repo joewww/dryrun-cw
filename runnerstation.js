@@ -15,6 +15,7 @@ export class RunnerStation extends Station {
     constructor(spec) {
         super()
         this.id = spec.id
+        this.band = spec.band || null
         this.MyCall = spec.call.toUpperCase()
         this.HisCall = DEFAULT.CALL
         this.Wpm = spec.wpm || 26
@@ -103,37 +104,46 @@ export class RunnerStation extends Station {
         return [String(this.RST), paddedNr]
     }
 
+    completePendingQso() {
+        if (!this.pendingDone) return false
+        this.pendingDone = false
+        this.worked = true
+        this.runnerState = RunnerState.Idle
+        const checkEx = this._buildCheckEx()
+        Tst.post({
+            type: AudioMessage.station_worked,
+            data: {
+                id: this.id,
+                band: this.band,
+                call: this.MyCall,
+                NR: this.NR,
+                RST: this.RST,
+                Ex: checkEx,
+                wpm: this.Wpm,
+            },
+        })
+        Tst.post({
+            type: AudioMessage.check_log,
+            data: {
+                call: this.MyCall,
+                NR: this.NR,
+                RST: this.RST,
+                Ex: checkEx,
+                wpm: this.Wpm,
+            },
+        })
+        return true
+    }
+
     ProcessEvent(AEvent) {
         switch (AEvent) {
             case Station.Event.MsgSent:
-                if (this.pendingDone) {
-                    this.pendingDone = false
-                    this.worked = true
-                    this.runnerState = RunnerState.Idle
-                    const checkEx = this._buildCheckEx()
-                    Tst.post({
-                        type: AudioMessage.station_worked,
-                        data: {
-                            id: this.id,
-                            call: this.MyCall,
-                            NR: this.NR,
-                            RST: this.RST,
-                            Ex: checkEx,
-                            wpm: this.Wpm,
-                        },
-                    })
-                    Tst.post({
-                        type: AudioMessage.check_log,
-                        data: {
-                            call: this.MyCall,
-                            NR: this.NR,
-                            RST: this.RST,
-                            Ex: checkEx,
-                            wpm: this.Wpm,
-                        },
-                    })
+                if (this.completePendingQso()) {
                     // Pause longer after completing QSO before next CQ
                     this.TimeOut = Math.round(random.SecondsToBlocks(2.5 + Math.random() * 2.5))
+                } else if (this._isZeroBeat() && Tst._MyStation?.State === Station.State.Sending) {
+                    // Caller is transmitting on our frequency — wait for MeFinished instead of talking over them
+                    this.TimeOut = Station.NEVER
                 } else if (this.runnerState === RunnerState.SentExchange) {
                     // Wait for S&P caller to send their exchange
                     this.TimeOut = Math.round(random.SecondsToBlocks(4.5 + Math.random() * 2.0))
