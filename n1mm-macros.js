@@ -169,8 +169,11 @@ export class N1mmMacros {
             if (isDupe && !callSent) {
                 return { keys: ['F5', 'F11'], highlight: ['F11'], log: false, advanceToNr: false }
             }
-            if (!callSent && !nrSent) {
+            if (!callSent && !hasExch) {
                 return { keys: ['F5', 'F2'], highlight: ['F5', 'F2'], log: false, advanceToNr: true }
+            }
+            if (!nrSent && !hasExch) {
+                return { keys: ['F2'], highlight: ['F2'], log: false, advanceToNr: true }
             }
             if (hasExch) {
                 const keys = !callSent ? ['F5', 'F3'] : ['F3']

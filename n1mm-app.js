@@ -766,8 +766,13 @@ export class N1mmApp {
                 this.renderEntry()
                 break
             case AudioMessage.update_call:
-                if (!data) this.callSent = false
-                else this.prevCallSent = this.entryWin.getEntryValues().call
+                if (!data) {
+                    this.callSent = false
+                } else {
+                    this.callSent = true
+                    this.prevCallSent = this.entryWin.getEntryValues().call
+                }
+                this.renderEntry()
                 break
             case AudioMessage.transcript:
                 this.transcriptWin.append(`${this.formatClock(this.elapsedSec)}  ${data}`)
@@ -1120,7 +1125,11 @@ export class N1mmApp {
     }
 
     onCallInputChanged(val) {
-        if (val !== this.prevCallSent) {
+        if (!val) {
+            this.callSent = false
+            this.nrSent = false
+            this.prevCallSent = ''
+        } else if (val !== this.prevCallSent) {
             this.callSent = false
         }
         this.myCallSent = false
