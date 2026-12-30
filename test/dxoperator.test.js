@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { DxOperator } from '../dxoperator.js'
+import { DEFAULT, OperatorState, RunMode, StationMessage } from '../defaults.js'
 
 const { Yes, No, Almost } = DxOperator.CallCheckResult
 
@@ -62,3 +63,24 @@ test('IsMyCall: ? only call returns No (too short after stripping)', () => {
     const result = DxOperator.IsMyCall('DJ1TF', '?')
     assert.strictEqual(result, No)
 })
+
+test('GetReply: NeedEnd with full patience always returns R_NR or R_NR2 (never undefined)', () => {
+    const prevMode = DEFAULT.RUNMODE
+    const origRandom = Math.random
+    try {
+        DEFAULT.RUNMODE = RunMode.Pileup
+        const op = new DxOperator()
+        op.State = OperatorState.NeedEnd
+        op.Patience = 5
+
+        Math.random = () => 0.5
+        assert.strictEqual(op.GetReply(), StationMessage.R_NR)
+
+        Math.random = () => 0.95
+        assert.strictEqual(op.GetReply(), StationMessage.R_NR2)
+    } finally {
+        Math.random = origRandom
+        DEFAULT.RUNMODE = prevMode
+    }
+})
+
