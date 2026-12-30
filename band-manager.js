@@ -230,6 +230,7 @@ export class BandManager {
             if (Math.abs(offset) <= rangeHz) {
                 result.push({
                     id: s.id,
+                    band: s.band,
                     call: s.call,
                     contestId: this.contestId,
                     freqOffsetHz: offset,

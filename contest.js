@@ -277,6 +277,7 @@ export class Contest {
             byId.set(stn.id, stn)
         }
         const next = []
+        const keptIds = new Set()
         for (const spec of specs) {
             let stn = byId.get(spec.id)
             if (stn) {
@@ -284,7 +285,13 @@ export class Contest {
             } else {
                 stn = new RunnerStation(spec)
             }
+            keptIds.add(stn.id)
             next.push(stn)
+        }
+        for (const stn of this.RunnerStations) {
+            if (!keptIds.has(stn.id) && typeof stn.completePendingQso === 'function') {
+                stn.completePendingQso()
+            }
         }
         this.RunnerStations = next
     }

@@ -21,6 +21,7 @@ import { buildFitLayout } from "./ui/layout-builder.js"
 import { bindGlobalKeys } from "./ui/keyboard.js"
 
 const SETTINGS_KEY = 'n1mm_web_settings_v2'
+const SESSION_KEY = 'dryrun_cw_session_v1'
 
 const FALLBACK_CALLS = [
     'K1LZ', 'W3LPL', 'N1MM', 'K3LR', 'W1AW', 'AA3B', 'N2NT', 'K1TTT', 'W6YX', 'N6TV',
@@ -64,6 +65,9 @@ export class N1mmApp {
         // AudioWorklet state
         this.ctx = null
         this.contestNode = null
+        this._startSimPromise = null
+        this._runAnchorFreqHz = null
+        this._runAnchorBandId = null
         this.startTimeSec = 0
         this.elapsedSec = 0
         this.liveActivity = { tx: false, runners: [], pileup: [] }
@@ -145,9 +149,73 @@ export class N1mmApp {
         }
     }
 
+    _saveSession() {
+        try {
+            if (this.log.qsos.length === 0 && !(this.elapsedSec > 0)) {
+                localStorage.removeItem(SESSION_KEY)
+                return
+            }
+            const payload = {
+                version: 1,
+                elapsedSec: Math.max(0, Math.floor(this.elapsedSec || 0)),
+                bandId: this.bandManager.bandId,
+                vfoHz: this.bandManager.vfoHz,
+                log: this.log.serialize(),
+            }
+            localStorage.setItem(SESSION_KEY, JSON.stringify(payload))
+            this._lastSessionSaveMs = Date.now()
+        } catch {
+            // ignore storage errors
+        }
+    }
+
+    _clearSession() {
+        try {
+            localStorage.removeItem(SESSION_KEY)
+        } catch {
+            // ignore
+        }
+    }
+
+    _restoreSession() {
+        try {
+            const raw = localStorage.getItem(SESSION_KEY)
+            if (!raw) return false
+            const saved = JSON.parse(raw)
+            if (!saved?.log || saved.log.contestId !== this.settings.contestId) return false
+            const hasData = (Array.isArray(saved.log.qsos) && saved.log.qsos.length > 0) || (saved.elapsedSec > 0)
+            if (!hasData) return false
+            if (!this.log.restore(saved.log)) return false
+            if (this.settings.myCall && this.log.myCall !== this.settings.myCall) {
+                this.log.setMyCall(this.settings.myCall)
+            }
+            const maxSec = this.settings.durationMin * 60
+            if (Number.isFinite(saved.elapsedSec) && saved.elapsedSec >= 0) {
+                this.elapsedSec = Math.min(saved.elapsedSec, maxSec)
+            }
+            if (saved.bandId && Number.isFinite(saved.vfoHz)) {
+                this.bandManager.setVfo(saved.vfoHz, saved.bandId)
+            }
+            this.bandManager.syncWorkedSet(this.log.workedBandCalls)
+            const qsoCount = this.log.qsos.length
+            const qsoLabel = `${qsoCount} QSO${qsoCount === 1 ? '' : 's'}`
+            if (this.elapsedSec >= maxSec) {
+                this.statusMsg = `Restored completed session (${qsoLabel}) — Click 📊 UBN to review or File → New Contest`
+            } else {
+                this.statusMsg = qsoCount > 0
+                    ? `Restored saved session (${qsoLabel}) — Click ▶ Run Sim or press F1 to resume`
+                    : 'Restored saved session — Click ▶ Run Sim or press F1 to resume'
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     async init() {
         await Promise.all([this._loadCallsFile(), this._loadCwtFile()])
         this.bandManager.resetAll()
+        this._restoreSession()
         this.cluster.seedInitialSpots()
 
         const desktopEl = document.getElementById('desktop')
@@ -172,6 +240,12 @@ export class N1mmApp {
         this._bindTaskbarControls()
         this._bindGlobalKeys()
         this._renderAll()
+
+        window.addEventListener('beforeunload', () => {
+            if (this.log.qsos.length > 0 || this.elapsedSec > 0) {
+                this._saveSession()
+            }
+        })
 
         // Background tick & spectrum animation loops
         this._tickTimer = window.setInterval(() => this._onTick(), 500)
@@ -283,7 +357,7 @@ export class N1mmApp {
         // 1. Entry Window (Top Center)
         this.windowManager.register({
             id: 'entry',
-            title: `N1MM+ Entry — ${formatFreqKhz(this.bandManager.vfoHz, 2)} CW`,
+            title: `DryRun Entry — ${formatFreqKhz(this.bandManager.vfoHz, 2)} CW`,
             icon: '📻',
             closable: false,
             minWidth: 485,
@@ -433,6 +507,7 @@ export class N1mmApp {
         this.log.onChange(() => {
             this.bandManager.syncWorkedSet(this.log.workedBandCalls)
             this._syncWorkletBandStations()
+            this._saveSession()
             this.renderLog()
             this.renderScore()
             this.renderBandmap()
@@ -492,6 +567,17 @@ export class N1mmApp {
 
     async startSim() {
         if (this.running) return
+        if (this._startSimPromise) return this._startSimPromise
+        this._startSimPromise = this._startSimImpl()
+        try {
+            await this._startSimPromise
+        } finally {
+            this._startSimPromise = null
+        }
+    }
+
+    async _startSimImpl() {
+        if (this.running) return
         try {
             this.ctx = new (window.AudioContext || window.webkitAudioContext)({
                 sampleRate: DEFAULT.RATE,
@@ -505,6 +591,10 @@ export class N1mmApp {
             this.contestNode.connect(this.ctx.destination)
 
             this.running = true
+            if (this.opMode === 'RUN') {
+                this._runAnchorBandId = this.bandManager.bandId
+                this._runAnchorFreqHz = this.bandManager.vfoHz
+            }
             this.startTimeSec = this.ctx.currentTime - this.elapsedSec
             this.pileupCount = 0
 
@@ -527,6 +617,14 @@ export class N1mmApp {
             this.renderEntry()
         } catch (err) {
             console.error('Failed to start AudioWorklet:', err)
+            try {
+                this.contestNode?.disconnect()
+                this.ctx?.close()
+            } catch {
+                // ignore cleanup errors
+            }
+            this.contestNode = null
+            this.ctx = null
             this.statusMsg = `Audio error: ${err.message}`
             this.running = false
             this.renderEntry()
@@ -548,6 +646,9 @@ export class N1mmApp {
         }
         this.contestNode = null
         this.ctx = null
+        if (this.log.qsos.length > 0 || this.elapsedSec > 0) {
+            this._saveSession()
+        }
         this.statusMsg = 'Simulator stopped — click 📊 UBN to review copy accuracy'
         this.renderEntry()
     }
@@ -656,7 +757,7 @@ export class N1mmApp {
                 break
             case AudioMessage.station_worked:
                 if (data?.call) {
-                    this.bandManager.markWorked(data.call, this.bandManager.bandId)
+                    this.bandManager.markWorked(data.call, data.band || this.bandManager.bandId)
                     this._syncWorkletBandStations()
                 }
                 break
@@ -681,6 +782,10 @@ export class N1mmApp {
 
     selectBand(bandId) {
         this.bandManager.setBand(bandId)
+        if (this.opMode === 'RUN') {
+            this._runAnchorBandId = this.bandManager.bandId
+            this._runAnchorFreqHz = this.bandManager.vfoHz
+        }
         this._onQsyCommon(true)
         this.statusMsg = `Switched to ${bandId} CW (${formatFreqKhz(this.bandManager.vfoHz, 2)} kHz)`
         this.renderEntry()
@@ -696,7 +801,7 @@ export class N1mmApp {
             this.setOpMode('SP', true)
         }
         if (movedFar) {
-            this._onQsyCommon(false)
+            this._onQsyCommon(!spottedCall)
         }
 
         if (spottedCall) {
@@ -726,10 +831,29 @@ export class N1mmApp {
     tuneBy(deltaHz) {
         const prev = this.bandManager.vfoHz
         const next = this.bandManager.tuneBy(deltaHz)
-        if (Math.abs(next - prev) > 300 && this.opMode === 'RUN') {
-            this.setOpMode('SP', true)
-            this._postAudio({ type: AudioMessage.clear_pileup })
+        if (next === prev) return
+
+        if (this.opMode === 'RUN') {
+            if (this._runAnchorBandId !== this.bandManager.bandId || this._runAnchorFreqHz == null) {
+                this._runAnchorBandId = this.bandManager.bandId
+                this._runAnchorFreqHz = prev
+            }
+            if (Math.abs(next - this._runAnchorFreqHz) > 300) {
+                this.setOpMode('SP', true)
+                this._onQsyCommon(true)
+            }
+        } else {
+            const near = this.bandManager.findStationNearVfo(180)
+            const nextFrame = near ? near.call : null
+            if (nextFrame !== this.spottedCallFrame) {
+                this.spottedCallFrame = nextFrame
+                this.myCallSent = false
+                this.callSent = false
+                this.nrSent = false
+            }
         }
+        this.statusMsg = `Tuned to ${formatFreqKhz(next, 2)} kHz (${this.bandManager.bandId})`
+        this.renderEntry()
     }
 
     _onQsyCommon(wipe) {
@@ -753,6 +877,10 @@ export class N1mmApp {
         const next = mode === 'SP' ? 'SP' : 'RUN'
         if (this.opMode === next) return
         this.opMode = next
+        if (next === 'RUN') {
+            this._runAnchorBandId = this.bandManager.bandId
+            this._runAnchorFreqHz = this.bandManager.vfoHz
+        }
         this.callSent = false
         this.nrSent = false
         this.myCallSent = false
@@ -870,7 +998,7 @@ export class N1mmApp {
         const vals = this.entryWin.getEntryValues()
 
         // N1MM+ Frequency Entry shortcut: typing e.g. "14032" or "7025.5" in Call box + Enter QSYs
-        if (vals.call && /^\d{4,5}(\.\d{1,2})?$/.test(vals.call) && !vals.exchComplete) {
+        if (vals.call && /^\d{4,5}(\.\d{1,2})?$/.test(vals.call)) {
             const freqHz = Math.round(parseFloat(vals.call) * 1000)
             const targetBand = getBandForFreqHz(freqHz)
             if (targetBand) {
@@ -977,6 +1105,15 @@ export class N1mmApp {
         this.renderEntry()
     }
 
+    editQso(id, updates) {
+        const qso = this.log.editQso(id, updates)
+        if (!qso) return false
+        const rowNum = this.log.qsos.indexOf(qso) + 1
+        this.statusMsg = `Updated QSO #${rowNum}: ${qso.call} (${qso.rcvDisplay})`
+        this.renderEntry()
+        return true
+    }
+
     deleteQso(id) {
         this.log.deleteQso(id)
         this._postAudio({ type: AudioMessage.update_nr, data: this.log.nextSerial })
@@ -986,6 +1123,7 @@ export class N1mmApp {
         if (val !== this.prevCallSent) {
             this.callSent = false
         }
+        this.myCallSent = false
         if (this.txActive && this.running) {
             this._postAudio({ type: AudioMessage.update_call, data: val })
         }
@@ -1025,6 +1163,7 @@ export class N1mmApp {
 
         this.log.setMyCall(myCall)
         this.log.setContest(contestId)
+        this._clearSession()
         this.macros.setContest(contestId)
         this.bandManager.setConfig({
             contestId,
@@ -1234,6 +1373,8 @@ export class N1mmApp {
                 this.stopSim()
                 this.statusMsg = `Contest time complete (${this.settings.durationMin} min)!`
                 this.openPostContestReport()
+            } else if (nowMs - (this._lastSessionSaveMs || 0) >= 5000) {
+                this._saveSession()
             }
         }
         this.bandManager.tick(nowMs, this.elapsedSec)
@@ -1278,7 +1419,7 @@ export class N1mmApp {
     _updateWindowTitles() {
         const def = getContestDef(this.settings.contestId)
         const freqStr = formatFreqKhz(this.bandManager.vfoHz, 2)
-        this.windowManager.setTitle('entry', `N1MM+ Entry — ${freqStr} CW (${def.shortName})`)
+        this.windowManager.setTitle('entry', `DryRun Entry — ${freqStr} CW (${def.shortName})`)
         this.windowManager.setTitle('bandmap', `Bandmap (${this.bandManager.bandId} CW)`)
         this.windowManager.setTitle('log', `Log (${def.name})`)
     }

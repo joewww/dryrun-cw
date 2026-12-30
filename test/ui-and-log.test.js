@@ -144,6 +144,13 @@ test('bindGlobalKeys dispatches N1MM+ shortcuts and respects modal/non-entry gua
     listener(makeKeyEvent('F1', { target: { tagName: 'INPUT', closest: () => null } }))
     assert.deepStrictEqual(calls, [['fkey', 'F1']])
 
+    // S&P '+' sends F2 (My Exchange) + logs, not F3 (TU)
+    calls.length = 0
+    app.opMode = 'SP'
+    listener(makeKeyEvent('+'))
+    await Promise.resolve()
+    assert.deepStrictEqual(calls, [['fkey', 'F2'], ['log']])
+
     // Open dialog blocks all shortcuts
     calls.length = 0
     app.dialogs.isOpen = () => true
@@ -226,3 +233,165 @@ test('Contest handles sync_band_stations, set_op_mode, send_raw_text, and clear_
     assert.strictEqual(Tst.countDXStations(), 0)
     assert.ok(posted.some((m) => m.type === AudioMessage.update_pileup && m.data === 0))
 })
+
+// ── Station.SendMsg(None), N1mmLog.editQso & serialize/restore ───────────────
+
+test('Station.SendMsg(StationMessage.None) transitions cleanly to Listening', () => {
+    const stn = new Station()
+    stn.State = Station.State.Sending
+    stn.SendMsg(StationMessage.None)
+    assert.strictEqual(stn.State, Station.State.Listening)
+})
+
+test('N1mmLog.editQso updates fields, re-verifies against stored actuals, and recalculates dupes', () => {
+    const log = new N1mmLog('DJ1TF', 'wpx')
+    const q1 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '43' })
+    log.checkQso({ call: 'K1LZ', NR: 42, RST: 599, wpm: 30 })
+    assert.strictEqual(q1.errorType, 'EXCH')
+    assert.strictEqual(log.verifiedScore, 0)
+
+    // Fix busted serial number -> becomes OK and updates verified score
+    const updated = log.editQso(q1.id, { rcvEx1: '42' })
+    assert.ok(updated)
+    assert.strictEqual(q1.rcvEx1, '042')
+    assert.strictEqual(q1.check, CheckStatus.OK)
+    assert.strictEqual(log.verifiedScore, 3)
+
+    // Log a dupe, then edit its callsign to a unique station -> no longer dupe
+    const q2 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14026000, rcvRst: '599', rcvNr: '15' })
+    assert.strictEqual(q2.isDupe, true)
+    assert.strictEqual(q2.check, CheckStatus.DUP)
+
+    log.editQso(q2.id, { call: 'W3LPL' })
+    assert.strictEqual(q2.isDupe, false)
+    assert.strictEqual(q2.call, 'W3LPL')
+    assert.strictEqual(q2.check, CheckStatus.NIL)
+    assert.strictEqual(log.rawQsoCount, 2)
+
+    // Invalid call edit is rejected without modifying existing QSO
+    assert.strictEqual(log.editQso(q2.id, { call: 'X' }), null)
+    assert.strictEqual(q2.call, 'W3LPL')
+})
+
+test('N1mmLog.editQso fixes busted callsign and CWT two-field exchange', () => {
+    const log = new N1mmLog('DJ1TF', 'cwt')
+    const q = log.addQso({ call: 'DL6KWA', band: '20m', freqHz: 14032000, rcvEx1: 'AXEL', rcvEx2: '618' })
+    log.checkQso({ call: 'DL6KVA', Ex: ['AXEL', '619'], wpm: 28 })
+    assert.strictEqual(q.errorType, 'CALL')
+
+    log.editQso(q.id, { call: 'DL6KVA', rcvEx1: 'AXEL', rcvEx2: '619' })
+    assert.strictEqual(q.errorType, 'OK')
+    assert.strictEqual(q.check, CheckStatus.OK)
+    assert.strictEqual(q.rcvDisplay, 'AXEL 619')
+})
+
+test('N1mmLog.serialize and restore round-trip QSOs, counters, scores, and verification data', () => {
+    const log = new N1mmLog('DJ1TF', 'wpx')
+    const q1 = log.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '43' })
+    log.checkQso({ call: 'K1LZ', NR: 42, RST: 599, wpm: 30 })
+
+    const snapshot = JSON.parse(JSON.stringify(log.serialize()))
+    const restored = new N1mmLog('T3ST', 'wpx')
+    assert.strictEqual(restored.restore(null), false)
+    assert.strictEqual(restored.restore(snapshot), true)
+
+    assert.strictEqual(restored.myCall, 'DJ1TF')
+    assert.strictEqual(restored.nextSerial, log.nextSerial)
+    assert.strictEqual(restored.qsos.length, 1)
+    assert.strictEqual(restored.rawScore, log.rawScore)
+    assert.strictEqual(restored.qsos[0].errorType, 'EXCH')
+
+    // Editing a restored QSO still re-verifies against persisted _verData
+    restored.editQso(q1.id, { rcvEx1: '42' })
+    assert.strictEqual(restored.qsos[0].check, CheckStatus.OK)
+    assert.strictEqual(restored.verifiedScore, 3)
+})
+
+test('N1mmLog clears stale DUP status on downstream rows after deleteQso or editQso', () => {
+    // Case 1: deleteQso removes first QSO -> second QSO must un-dupe completely
+    const log1 = new N1mmLog('DJ1TF', 'wpx')
+    const a1 = log1.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '10' })
+    const a2 = log1.addQso({ call: 'K1LZ', band: '20m', freqHz: 14026000, rcvRst: '599', rcvNr: '11' })
+    assert.strictEqual(a2.isDupe, true)
+    assert.strictEqual(a2.check, CheckStatus.DUP)
+
+    log1.deleteQso(a1.id)
+    assert.strictEqual(a2.isDupe, false)
+    assert.strictEqual(a2.check, CheckStatus.NIL)
+    assert.strictEqual(a2.errorType, 'NIL')
+    assert.strictEqual(log1.buildUbnReport(60, 28).dupeCount, 0)
+
+    // Case 2: editQso changes first QSO callsign -> second QSO must un-dupe completely
+    const log2 = new N1mmLog('DJ1TF', 'wpx')
+    const b1 = log2.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '10' })
+    const b2 = log2.addQso({ call: 'K1LZ', band: '20m', freqHz: 14026000, rcvRst: '599', rcvNr: '11' })
+    assert.strictEqual(b2.errorType, 'DUP')
+
+    log2.editQso(b1.id, { call: 'W3LPL' })
+    assert.strictEqual(b2.isDupe, false)
+    assert.strictEqual(b2.check, CheckStatus.NIL)
+    assert.strictEqual(b2.errorType, 'NIL')
+    assert.strictEqual(log2.rawQsoCount, 2)
+    assert.strictEqual(log2.buildUbnReport(60, 28).dupeCount, 0)
+})
+
+test('N1mmLog.editQso rejects invalid/empty exchanges and sanitizes callsigns across contests', () => {
+    // WPX validation
+    const wpx = new N1mmLog('DJ1TF', 'wpx')
+    const wq = wpx.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvNr: '42' })
+    assert.strictEqual(wpx.editQso(wq.id, { rcvEx1: '' }), null)
+    assert.strictEqual(wpx.editQso(wq.id, { rcvEx1: '0' }), null)
+    assert.strictEqual(wpx.editQso(wq.id, { rcvEx1: 'ABC' }), null)
+    assert.strictEqual(wpx.editQso(wq.id, { rcvRst: '59' }), null)
+    assert.strictEqual(wpx.editQso(wq.id, { call: '!@#' }), null)
+    assert.strictEqual(wq.call, 'K1LZ')
+    assert.strictEqual(wq.rcvEx1, '042')
+
+    // Sanitizes spaces/punctuation in valid callsigns
+    assert.ok(wpx.editQso(wq.id, { call: 'w1aw/6 ', rcvRst: '579', rcvEx1: '7' }))
+    assert.strictEqual(wq.call, 'W1AW/6')
+    assert.strictEqual(wq.rcvDisplay, '579 007')
+
+    // CQ WW zone bounds (1..40)
+    const cqww = new N1mmLog('DJ1TF', 'cqww')
+    const zq = cqww.addQso({ call: 'K1LZ', band: '20m', freqHz: 14025000, rcvRst: '599', rcvEx1: '05' })
+    assert.strictEqual(cqww.editQso(zq.id, { rcvEx1: '0' }), null)
+    assert.strictEqual(cqww.editQso(zq.id, { rcvEx1: '41' }), null)
+    assert.strictEqual(cqww.editQso(zq.id, { rcvEx1: '' }), null)
+    assert.ok(cqww.editQso(zq.id, { rcvEx1: '14' }))
+    assert.strictEqual(zq.rcvEx1, '14')
+
+    // CWT requires both Name and Nr
+    const cwt = new N1mmLog('DJ1TF', 'cwt')
+    const cq = cwt.addQso({ call: 'K1LZ', band: '20m', freqHz: 14030000, rcvEx1: 'KRASSY', rcvEx2: '412' })
+    assert.strictEqual(cwt.editQso(cq.id, { rcvEx1: '' }), null)
+    assert.strictEqual(cwt.editQso(cq.id, { rcvEx2: '' }), null)
+    assert.strictEqual(cq.rcvDisplay, 'KRASSY 412')
+})
+
+test('N1mmLog.restore safely normalizes partial or corrupted localStorage snapshots', () => {
+    const log = new N1mmLog('DJ1TF', 'wpx')
+    const ok = log.restore({
+        contestId: 'wpx',
+        qsos: [
+            null,
+            { call: 'X' }, // too short -> filtered out
+            { call: 'k1lz', band: '99m', freqHz: 'bad', timestamp: 'invalid', rcvEx1: undefined },
+        ],
+    })
+    assert.strictEqual(ok, true)
+    assert.strictEqual(log.qsos.length, 1)
+    const q = log.qsos[0]
+    assert.strictEqual(q.call, 'K1LZ')
+    assert.strictEqual(q.band, '20m')
+    assert.strictEqual(q.freqHz, 14025000)
+    assert.ok(Number.isFinite(q.timestamp))
+    assert.strictEqual(typeof q.rcvEx1, 'string')
+    // Must not throw on exports, UBN report, or subsequent checkQso
+    assert.ok(log.exportCabrillo().includes('K1LZ'))
+    assert.ok(!log.exportCsv().includes('NaN'))
+    assert.strictEqual(log.buildUbnReport(60, 28).totalLogged, 1)
+    log.checkQso({ call: 'K1LZ', NR: 1, RST: 599 })
+})
+
+

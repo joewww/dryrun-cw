@@ -127,3 +127,61 @@ test('RunnerStation: ignores aborted (Garbage) transmissions and answers QRL?', 
         DEFAULT.RIT = savedRit
     }
 })
+
+test('RunnerStation: QSY eviction flushes pendingDone check_log + station_worked with original band', () => {
+    const savedCall = DEFAULT.CALL
+    const savedLids = DEFAULT.LIDS
+    const savedRit = DEFAULT.RIT
+    const posted = []
+    Tst.init()
+    Tst.processor = { port: { postMessage: (m) => posted.push(m) } }
+    DEFAULT.CALL = 'DJ1TF'
+    DEFAULT.LIDS = false
+    DEFAULT.RIT = 0
+
+    try {
+        Tst.onmessage({
+            type: AudioMessage.sync_band_stations,
+            data: [{ id: 'r20', band: '20m', call: 'OK1DJD', contestId: 'wpx', nr: 15, rst: 599, freqOffsetHz: 0 }],
+        })
+        const stn = Tst.RunnerStations[0]
+        stn.State = Station.State.Listening
+        stn.runnerState = RunnerState.SentExchange
+
+        // User finishes sending exchange -> runner marks pendingDone while preparing TU
+        Tst._MyStation._Msg = [StationMessage.NR]
+        withFixedRandom(0.99, () => stn.ProcessEvent(Station.Event.MeFinished))
+        assert.strictEqual(stn.pendingDone, true)
+
+        // Rapid QSY evicts OK1DJD before MsgSent fires -> must flush check_log & station_worked once
+        Tst.onmessage({ type: AudioMessage.sync_band_stations, data: [] })
+        assert.strictEqual(stn.pendingDone, false)
+        assert.strictEqual(stn.worked, true)
+        assert.ok(posted.some((m) => m.type === AudioMessage.check_log && m.data.call === 'OK1DJD' && m.data.NR === 15))
+        assert.ok(posted.some((m) => m.type === AudioMessage.station_worked && m.data.call === 'OK1DJD' && m.data.band === '20m'))
+
+        // Flushing again is a no-op (no duplicate posts)
+        const countBefore = posted.length
+        assert.strictEqual(stn.completePendingQso(), false)
+        assert.strictEqual(posted.length, countBefore)
+    } finally {
+        DEFAULT.CALL = savedCall
+        DEFAULT.LIDS = savedLids
+        DEFAULT.RIT = savedRit
+    }
+})
+
+test('RunnerStation: MsgSent pauses CQ timeout when zero-beat user is actively transmitting', () => {
+    const savedRit = DEFAULT.RIT
+    Tst.init()
+    DEFAULT.RIT = 0
+    try {
+        const stn = new RunnerStation({ id: 'r21', call: 'W0FS', freqOffsetHz: 0 })
+        Tst._MyStation.State = Station.State.Sending
+        stn.ProcessEvent(Station.Event.MsgSent)
+        assert.strictEqual(stn.TimeOut, Station.NEVER)
+    } finally {
+        DEFAULT.RIT = savedRit
+    }
+})
+

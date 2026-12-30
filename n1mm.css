@@ -926,7 +926,15 @@ html, body {
 .chk-err { color: #C42B1C; font-weight: 700; }
 .chk-dupe { color: #888888; font-weight: 600; }
 
-.row-del-btn {
+.log-actions-cell {
+    white-space: nowrap;
+    text-align: right;
+}
+
+.row-edit-btn,
+.row-del-btn,
+.row-save-btn,
+.row-cancel-btn {
     border: none;
     background: transparent;
     color: #999999;
@@ -934,7 +942,40 @@ html, body {
     font-size: 12px;
     padding: 0 3px;
 }
-.row-del-btn:hover { color: #C42B1C; }
+.row-edit-btn:hover { color: var(--win-accent, #0078D7); }
+.row-del-btn:hover,
+.row-cancel-btn:hover { color: #C42B1C; }
+.row-save-btn { color: #107C10; font-weight: 700; }
+.row-save-btn:hover { color: #0B5A0B; }
+
+.row-editing td {
+    background: #FFF9E6 !important;
+}
+
+.log-edit-pair {
+    display: inline-flex;
+    gap: 3px;
+}
+
+.log-edit-in {
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    padding: 1px 3px;
+    border: 1px solid var(--win-accent, #0078D7);
+    border-radius: 2px;
+    background: #FFFFFF;
+    color: #111111;
+}
+.log-edit-call { width: 78px; }
+.log-edit-rst { width: 32px; }
+.log-edit-ex1 { width: 54px; }
+.log-edit-ex2 { width: 46px; }
+.log-edit-invalid {
+    border-color: #C42B1C !important;
+    background: #FFF0F0 !important;
+}
 
 /* ── Score Summary Window ─────────────────────────────────────────────────── */
 

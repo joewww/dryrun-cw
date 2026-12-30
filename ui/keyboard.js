@@ -109,9 +109,14 @@ export function bindGlobalKeys(app, doc = document) {
         if (e.key === '+' || e.key === "'") {
             e.preventDefault()
             const vals = app.entryWin.getEntryValues()
-            const chain = (vals.call && vals.call !== app.prevCallSent && app.opMode === 'RUN')
-                ? app.triggerFKey('F5').then(() => app.triggerFKey('F3'))
-                : app.triggerFKey('F3')
+            let chain
+            if (app.opMode === 'SP') {
+                chain = app.triggerFKey('F2')
+            } else {
+                chain = (vals.call && vals.call !== app.prevCallSent)
+                    ? app.triggerFKey('F5').then(() => app.triggerFKey('F3'))
+                    : app.triggerFKey('F3')
+            }
             chain.then(() => app.logCurrentQso())
             return
         }
