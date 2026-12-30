@@ -29,7 +29,7 @@ export class DxStation extends Station {
       }
     }
 
-    this.NrWithError = DEFAULT.LIDS && (Math.random() < 0.1)
+    this._NrWithError = DEFAULT.LIDS && (Math.random() < 0.1)
 
     if (DEFAULT.LIDS && (Math.random() < 0.03))
       this.RST = 559 + 10 * random.RandomInt(0, 4)

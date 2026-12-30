@@ -184,7 +184,7 @@ export class Station {
         const contest = _Contest ? new _Contest() : null
         const exchange = contest?._conf?.active_contest?.exchange_msg
 
-        if (!exchange || exchange === '<rst><nr>') return Station.NrAsText(this.RST, this.NR)
+        if (!exchange || exchange === '<rst><nr>') return Station.NrAsText(this.RST, this.NR, this._NrWithError)
         let result = exchange
         const rst_txt = Station.RstAsText(this.RST)
         const nr_txt = Station.NrAsText(undefined, this.NR)
@@ -253,7 +253,7 @@ export class Station {
         return result
     }
 
-    static NrAsText(rst, nr) {
+    static NrAsText(rst, nr, nrWithError = false) {
         // convert rst to string
         let rst_str = ''
         if (rst !== undefined) rst_str = rst.toString().padStart(3, '0')
@@ -262,7 +262,7 @@ export class Station {
         // return combination like: "599001" without space
         let result = `${rst_str}${nr_str}`
         // lids might cause errors.
-        if (this._NrWithError) {
+        if (nrWithError) {
             let Idx = result.length - 1
             if (!/[2-7]/.test(result[Idx])) Idx--
             if (/[2-7]/.test(result[Idx])) {
