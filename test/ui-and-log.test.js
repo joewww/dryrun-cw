@@ -234,6 +234,48 @@ test('Contest handles sync_band_stations, set_op_mode, send_raw_text, and clear_
     assert.ok(posted.some((m) => m.type === AudioMessage.update_pileup && m.data === 0))
 })
 
+test('MyStation.AbortSend (Esc) leaves no stale state for an immediate resend', () => {
+    const posted = []
+    Tst.init()
+    Tst.processor = { port: { postMessage: (m) => posted.push(m) } }
+    const me = Tst._MyStation
+
+    Tst.onmessage({ type: AudioMessage.send_msg, data: StationMessage.CQ })
+    for (let i = 0; i < 5; i++) me.GetBlock() // part-way through the CQ
+    assert.ok(me._SendPos > 0)
+
+    Tst.onmessage({ type: AudioMessage.abort_sending, data: '' })
+    // callers hear the aborted transmission as garbage
+    assert.deepStrictEqual(me._Msg, [StationMessage.Garbage])
+    assert.strictEqual(me.State, Station.State.Listening)
+
+    // next message sent before the next audio block (Esc then F-key)
+    Tst.onmessage({ type: AudioMessage.send_msg, data: StationMessage.TU })
+    assert.deepStrictEqual(me._Msg, [StationMessage.TU])
+    assert.strictEqual(me._SendPos, 0)
+    const blk = me.GetBlock()
+    assert.ok(blk && blk.length > 0, 'new message must start keying from its first sample')
+})
+
+test('MyStation._AddToPieces keeps text that precedes <his>', () => {
+    Tst.init()
+    Tst.processor = { port: { postMessage: () => { } } }
+    const me = Tst._MyStation
+
+    me.Pieces = []
+    me.PieceMsgs = []
+    me._PieceMsg = StationMessage.TU
+    me._AddToPieces('TU <his> 5NN')
+    assert.deepStrictEqual(me.Pieces, ['TU ', '@', ' 5NN'])
+    assert.deepStrictEqual(me.PieceMsgs, [StationMessage.TU, StationMessage.HisCall, StationMessage.TU])
+
+    // the existing leading-<his> template (QSY) is unchanged
+    me.Pieces = []
+    me.PieceMsgs = []
+    me._AddToPieces(Station.Messages.Qsy)
+    assert.deepStrictEqual(me.Pieces, ['@', '  QSY QSY'])
+})
+
 // ── Station.SendMsg(None), N1mmLog.editQso & serialize/restore ───────────────
 
 test('Station.SendMsg(StationMessage.None) transitions cleanly to Listening', () => {

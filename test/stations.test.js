@@ -99,6 +99,42 @@ test('DxStation: RST is 599 when LIDS is false', () => {
     assert.strictEqual(stn.RST, 599)
 })
 
+test('DxStation: LIDs NrWithError keys a wrong serial then corrects it ("EEEEE")', () => {
+    const savedLids = DEFAULT.LIDS
+    const savedRandom = Math.random
+    try {
+        DEFAULT.LIDS = true
+        // 0.05 < 0.1 -> NrWithError on; 0.05 >= 0.03 -> RST stays 599
+        Math.random = () => 0.05
+        const stn = new DxStation(['W1AW'])
+        assert.strictEqual(stn._NrWithError, true)
+        stn.NR = 123
+        // 0.3 < 0.5 -> last digit decremented (3 -> 2)
+        Math.random = () => 0.3
+        assert.strictEqual(stn.composeExchange(), '5NN122EEEEE 123')
+        // the station's true exchange (used for log checking) is unaffected
+        assert.deepStrictEqual(stn.getExchange(), ['599', '123'])
+    } finally {
+        Math.random = savedRandom
+        DEFAULT.LIDS = savedLids
+    }
+})
+
+test('DxStation: no serial-number error when LIDS is false', () => {
+    const savedRandom = Math.random
+    try {
+        DEFAULT.LIDS = false
+        Math.random = () => 0.05
+        const stn = new DxStation(['W1AW'])
+        assert.strictEqual(stn._NrWithError, false)
+        stn.NR = 123
+        Math.random = () => 0.3
+        assert.strictEqual(stn.composeExchange(), '5NN123')
+    } finally {
+        Math.random = savedRandom
+    }
+})
+
 test('DxStation: NR is >= 1', () => {
     const stn = new DxStation(['W1AW'])
     assert.ok(stn.NR >= 1, `NR ${stn.NR} must be >= 1`)

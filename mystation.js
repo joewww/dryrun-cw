@@ -33,7 +33,7 @@ export class MyStation extends Station {
             }
         })
 
-        this._Envelope = new Array()
+        this._Envelope = null
         this._Msg = [StationMessage.Garbage]
         this.MsgText = ''
         this.Pieces = new Array()
@@ -96,7 +96,7 @@ export class MyStation extends Station {
         let p = AMsg.indexOf('<his>')
         while (p >= 0) {
 
-            this.Pieces.push(AMsg.substr(1, p - 1))
+            this.Pieces.push(AMsg.substring(0, p))
             this.PieceMsgs.push(this._PieceMsg)
             this.Pieces.push('@')  //his callsign indicator
             this.PieceMsgs.push(StationMessage.HisCall)
