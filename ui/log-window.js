@@ -74,7 +74,9 @@ export class LogWindow {
             if (delBtn) {
                 e.stopPropagation()
                 const id = Number(delBtn.dataset.qsoId)
-                if (this._editingId === id) this._editingId = null
+                // Clear any active edit so deleting another row re-renders immediately
+                this._editingId = null
+                this._pendingRender = null
                 this.app.deleteQso(id)
                 return
             }
@@ -102,6 +104,23 @@ export class LogWindow {
             const row = e.target.closest('tr[data-qso-id]')
             if (!row) return
             this.startEdit(Number(row.dataset.qsoId))
+        })
+
+        this.mainBody.addEventListener('input', (e) => {
+            const el = e.target
+            if (!el.classList?.contains('log-edit-in')) return
+            el.classList.remove('log-edit-invalid')
+            if (el.classList.contains('log-edit-call')) {
+                el.value = el.value.toUpperCase().replace(/[^A-Z0-9/]/g, '')
+            } else if (el.classList.contains('log-edit-rst')) {
+                el.value = el.value.replace(/[^0-9]/g, '')
+            } else if (el.classList.contains('log-edit-ex1')) {
+                el.value = this._lastContestId === 'cwt'
+                    ? el.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+                    : el.value.replace(/[^0-9]/g, '')
+            } else if (el.classList.contains('log-edit-ex2')) {
+                el.value = el.value.toUpperCase().replace(/[^A-Z0-9]/g, '')
+            }
         })
 
         this.mainBody.addEventListener('keydown', (e) => {
@@ -134,6 +153,7 @@ export class LogWindow {
         const next = this._pendingRender || { qsos: this._lastQsos, contestId: this._lastContestId }
         this._pendingRender = null
         this._renderNow(next.qsos, next.contestId)
+        this.app.entryWin?.focusCall?.()
     }
 
     _commitEdit(id) {
@@ -147,11 +167,46 @@ export class LogWindow {
         const ex1In = row.querySelector('.log-edit-ex1')
         const ex2In = row.querySelector('.log-edit-ex2')
 
-        const call = (callIn?.value || '').toUpperCase().trim()
+        const flagInvalid = (inputEl) => {
+            if (inputEl) {
+                inputEl.classList.add('log-edit-invalid')
+                inputEl.focus()
+                inputEl.select?.()
+            }
+        }
+
+        const call = (callIn?.value || '').toUpperCase().replace(/[^A-Z0-9/]/g, '').trim()
         if (call.length < 2) {
-            callIn?.focus()
+            flagInvalid(callIn)
             return
         }
+        if (rstIn && !/^\d{3}$/.test(rstIn.value.trim())) {
+            flagInvalid(rstIn)
+            return
+        }
+        if (this._lastContestId === 'wpx') {
+            const n = parseInt(ex1In?.value || '', 10)
+            if (!Number.isFinite(n) || n < 1) {
+                flagInvalid(ex1In)
+                return
+            }
+        } else if (this._lastContestId === 'cqww') {
+            const z = parseInt(ex1In?.value || '', 10)
+            if (!Number.isFinite(z) || z < 1 || z > 40) {
+                flagInvalid(ex1In)
+                return
+            }
+        } else if (this._lastContestId === 'cwt') {
+            if (!(ex1In?.value || '').trim()) {
+                flagInvalid(ex1In)
+                return
+            }
+            if (!(ex2In?.value || '').trim()) {
+                flagInvalid(ex2In)
+                return
+            }
+        }
+
         const updates = { call }
         if (rstIn) updates.rcvRst = rstIn.value.trim()
         if (ex1In) updates.rcvEx1 = ex1In.value.trim()
@@ -161,8 +216,11 @@ export class LogWindow {
         this._pendingRender = null
         const ok = this.app.editQso(id, updates)
         if (!ok) {
-            this._renderNow(this._lastQsos, this._lastContestId)
+            this._editingId = id
+            flagInvalid(callIn)
+            return
         }
+        this.app.entryWin?.focusCall?.()
     }
 
     renderSearch(matches) {

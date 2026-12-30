@@ -151,6 +151,13 @@ export class N1mmLog {
                 q.check = CheckStatus.DUP
                 q.errorType = 'DUP'
             } else {
+                if (q.check === CheckStatus.DUP || q.errorType === 'DUP') {
+                    q.check = CheckStatus.NIL
+                    q.errorType = 'NIL'
+                    if (q._verData) {
+                        this._applyVerificationToQso(q, q._verData)
+                    }
+                }
                 q.pts = this._calcPoints(q.call, q.band)
                 const bRow = bandMap.get(q.band)
 
@@ -302,26 +309,15 @@ export class N1mmLog {
         const cleanCall = String(call || '').toUpperCase().trim()
         if (!cleanCall) return null
 
-        const ex1Raw = (rcvEx1 || rcvNr || '').toString().trim().toUpperCase()
-        const ex2Raw = (rcvEx2 || '').toString().trim().toUpperCase()
-        let formattedEx1 = ex1Raw
-        let formattedEx2 = ex2Raw
-
-        if (this.contestId === 'wpx') {
-            const nrNum = parseInt(ex1Raw, 10)
-            formattedEx1 = Number.isFinite(nrNum) && nrNum > 0
-                ? String(nrNum).padStart(nrNum > 999 ? 4 : 3, '0')
-                : ex1Raw
-        } else if (this.contestId === 'cqww') {
-            const zNum = parseInt(ex1Raw, 10)
-            formattedEx1 = Number.isFinite(zNum) && zNum > 0 ? String(zNum).padStart(2, '0') : ex1Raw
-        }
+        const formatted = this._formatQsoFields({
+            rcvRst,
+            rcvEx1: rcvEx1 || rcvNr,
+            rcvEx2,
+        })
 
         const formattedSntNr = String(this.nextSerial).padStart(this.nextSerial > 999 ? 4 : 3, '0')
-        const sentDisplay = sntExch || (this.contestId === 'wpx' ? `${sntRst} ${formattedSntNr}` : String(sntRst))
-        const recvDisplay = this.contestId === 'cwt'
-            ? `${formattedEx1} ${formattedEx2}`.trim()
-            : `${rcvRst} ${formattedEx1}`.trim()
+        const cleanSntRst = String(sntRst || '599')
+        const sentDisplay = sntExch || (this.contestId === 'wpx' ? `${cleanSntRst} ${formattedSntNr}` : cleanSntRst)
 
         const now = new Date()
         const utcStr = utc || `${String(now.getUTCHours()).padStart(2, '0')}:${String(now.getUTCMinutes()).padStart(2, '0')}:${String(now.getUTCSeconds()).padStart(2, '0')}`
@@ -336,14 +332,14 @@ export class N1mmLog {
             mode: 'CW',
             opMode,
             call: cleanCall,
-            sntRst: String(sntRst || '599'),
+            sntRst: cleanSntRst,
             sntNr: formattedSntNr,
             sntDisplay: sentDisplay,
-            rcvRst: String(rcvRst || '599'),
-            rcvNr: formattedEx1, // alias for WPX compatibility
-            rcvEx1: formattedEx1,
-            rcvEx2: formattedEx2,
-            rcvDisplay: recvDisplay,
+            rcvRst: formatted.rcvRst,
+            rcvNr: formatted.rcvEx1, // alias for WPX compatibility
+            rcvEx1: formatted.rcvEx1,
+            rcvEx2: formatted.rcvEx2,
+            rcvDisplay: formatted.rcvDisplay,
             prefix: extractWpxPrefix(cleanCall),
             dxcc: '',
             zoneNum: 14,
@@ -551,14 +547,40 @@ export class N1mmLog {
         if (!qso) return null
 
         const cleanCall = updates.call !== undefined
-            ? String(updates.call || '').toUpperCase().trim()
+            ? String(updates.call || '').toUpperCase().replace(/[^A-Z0-9/]/g, '').trim()
             : qso.call
         if (!cleanCall || cleanCall.length < 2) return null
 
+        const rawRst = updates.rcvRst !== undefined
+            ? String(updates.rcvRst || '').replace(/[^0-9]/g, '').trim()
+            : String(qso.rcvRst || '599')
+        let rawEx1 = updates.rcvEx1 !== undefined
+            ? String(updates.rcvEx1 || '').toUpperCase().trim()
+            : String(qso.rcvEx1 || '')
+        let rawEx2 = updates.rcvEx2 !== undefined
+            ? String(updates.rcvEx2 || '').toUpperCase().trim()
+            : String(qso.rcvEx2 || '')
+
+        if (this.contestId === 'wpx') {
+            if (!/^\d{3}$/.test(rawRst)) return null
+            rawEx1 = rawEx1.replace(/[^0-9]/g, '')
+            const nrNum = parseInt(rawEx1, 10)
+            if (!Number.isFinite(nrNum) || nrNum < 1) return null
+        } else if (this.contestId === 'cqww') {
+            if (!/^\d{3}$/.test(rawRst)) return null
+            rawEx1 = rawEx1.replace(/[^0-9]/g, '')
+            const zNum = parseInt(rawEx1, 10)
+            if (!Number.isFinite(zNum) || zNum < 1 || zNum > 40) return null
+        } else if (this.contestId === 'cwt') {
+            rawEx1 = rawEx1.replace(/[^A-Z0-9]/g, '')
+            rawEx2 = rawEx2.replace(/[^A-Z0-9]/g, '')
+            if (!rawEx1 || !rawEx2) return null
+        }
+
         const formatted = this._formatQsoFields({
-            rcvRst: updates.rcvRst !== undefined ? updates.rcvRst : qso.rcvRst,
-            rcvEx1: updates.rcvEx1 !== undefined ? updates.rcvEx1 : qso.rcvEx1,
-            rcvEx2: updates.rcvEx2 !== undefined ? updates.rcvEx2 : qso.rcvEx2,
+            rcvRst: rawRst,
+            rcvEx1: rawEx1,
+            rcvEx2: rawEx2,
         })
 
         qso.call = cleanCall
@@ -568,11 +590,7 @@ export class N1mmLog {
         qso.rcvNr = formatted.rcvEx1
         qso.rcvDisplay = formatted.rcvDisplay
 
-        // Recompute dupe status first so verification knows if this QSO is a dupe
-        if (qso.check === CheckStatus.DUP) {
-            qso.check = CheckStatus.NIL
-            qso.errorType = 'NIL'
-        }
+        // Recompute dupe/un-dupe status across all rows first
         this._rebuildStats()
 
         if (!qso.isDupe) {
@@ -628,21 +646,93 @@ export class N1mmLog {
         if (snapshot.myCall) {
             this.myCall = String(snapshot.myCall).toUpperCase().trim() || this.myCall
         }
+        const bandById = new Map(BANDS.map((b) => [b.id, b]))
+        const validErrorTypes = new Set(['OK', 'CALL', 'EXCH', 'NIL', 'DUP'])
+        const fallbackNow = Date.now()
         let maxId = 0
+
         this.qsos = snapshot.qsos
-            .filter((q) => q && typeof q.call === 'string' && q.call.trim())
+            .filter((q) => q && typeof q.call === 'string' && q.call.trim().length >= 2)
             .map((q, idx) => {
-                const id = Number.isFinite(Number(q.id)) && Number(q.id) > 0 ? Number(q.id) : (idx + 1)
+                const id = Number.isFinite(Number(q.id)) && Number(q.id) > 0 ? Math.floor(Number(q.id)) : (idx + 1)
                 if (id > maxId) maxId = id
+
+                const call = String(q.call).toUpperCase().replace(/[^A-Z0-9/]/g, '').trim()
+                const bandDef = bandById.get(q.band) || bandById.get('20m')
+                const band = bandDef.id
+                const freqHz = Number.isFinite(Number(q.freqHz)) && Number(q.freqHz) > 0
+                    ? Number(q.freqHz)
+                    : bandDef.defaultHz
+                const tsNum = Number(q.timestamp)
+                const timestamp = Number.isFinite(tsNum) && !Number.isNaN(new Date(tsNum).getTime())
+                    ? tsNum
+                    : fallbackNow
+                const clockSec = Number.isFinite(Number(q.clockSec)) && Number(q.clockSec) >= 0
+                    ? Number(q.clockSec)
+                    : 0
+                const d = new Date(timestamp)
+                const utc = (typeof q.utc === 'string' && q.utc.trim())
+                    ? q.utc.trim()
+                    : `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}:${String(d.getUTCSeconds()).padStart(2, '0')}`
+
+                const formatted = this._formatQsoFields({
+                    rcvRst: q.rcvRst ?? '599',
+                    rcvEx1: q.rcvEx1 ?? q.rcvNr ?? '',
+                    rcvEx2: q.rcvEx2 ?? '',
+                })
+                const sntRst = String(q.sntRst || '599')
+                const sntNr = String(q.sntNr || String(idx + 1).padStart(3, '0'))
+                const sntDisplay = (typeof q.sntDisplay === 'string' && q.sntDisplay.trim())
+                    ? q.sntDisplay
+                    : (this.contestId === 'wpx' ? `${sntRst} ${sntNr}` : sntRst)
+
+                const errorType = validErrorTypes.has(q.errorType) ? q.errorType : 'NIL'
+                const check = typeof q.check === 'string' ? q.check : (errorType === 'OK' ? CheckStatus.OK : CheckStatus.NIL)
+                const verData = q._verData && typeof q._verData === 'object'
+                    ? {
+                        call: String(q._verData.call || '').toUpperCase().trim(),
+                        NR: q._verData.NR,
+                        RST: q._verData.RST,
+                        Ex: Array.isArray(q._verData.Ex) ? [...q._verData.Ex] : undefined,
+                        wpm: typeof q._verData.wpm === 'number' ? q._verData.wpm : undefined,
+                    }
+                    : null
+
                 return {
-                    ...q,
                     id,
-                    call: String(q.call).toUpperCase().trim(),
-                    _verData: q._verData
-                        ? { ...q._verData, Ex: Array.isArray(q._verData.Ex) ? [...q._verData.Ex] : undefined }
-                        : null,
+                    timestamp,
+                    clockSec,
+                    utc,
+                    band,
+                    freqHz,
+                    mode: 'CW',
+                    opMode: q.opMode === 'SP' ? 'SP' : 'RUN',
+                    call,
+                    sntRst,
+                    sntNr,
+                    sntDisplay,
+                    rcvRst: formatted.rcvRst,
+                    rcvNr: formatted.rcvEx1,
+                    rcvEx1: formatted.rcvEx1,
+                    rcvEx2: formatted.rcvEx2,
+                    rcvDisplay: formatted.rcvDisplay,
+                    prefix: extractWpxPrefix(call),
+                    dxcc: typeof q.dxcc === 'string' ? q.dxcc : '',
+                    zoneNum: Number.isFinite(Number(q.zoneNum)) ? Number(q.zoneNum) : 14,
+                    isMult: Boolean(q.isMult),
+                    multTag: typeof q.multTag === 'string' ? q.multTag : '',
+                    isDupe: Boolean(q.isDupe),
+                    pts: Number.isFinite(Number(q.pts)) ? Number(q.pts) : 0,
+                    check,
+                    errorType,
+                    actualCall: typeof q.actualCall === 'string' ? q.actualCall : null,
+                    actualExch: typeof q.actualExch === 'string' ? q.actualExch : null,
+                    dxWpm: typeof q.dxWpm === 'number' ? q.dxWpm : null,
+                    _verData: verData,
                 }
             })
+            .filter((q) => q.call.length >= 2)
+
         this.nextId = Math.max(maxId + 1, Number(snapshot.nextId) || 1)
         this.nextSerial = Math.max(1, Number(snapshot.nextSerial) || (this.qsos.length + 1))
         this._pendingVerifications = []

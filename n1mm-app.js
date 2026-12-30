@@ -183,17 +183,26 @@ export class N1mmApp {
             const hasData = (Array.isArray(saved.log.qsos) && saved.log.qsos.length > 0) || (saved.elapsedSec > 0)
             if (!hasData) return false
             if (!this.log.restore(saved.log)) return false
+            if (this.settings.myCall && this.log.myCall !== this.settings.myCall) {
+                this.log.setMyCall(this.settings.myCall)
+            }
+            const maxSec = this.settings.durationMin * 60
             if (Number.isFinite(saved.elapsedSec) && saved.elapsedSec >= 0) {
-                this.elapsedSec = Math.min(saved.elapsedSec, this.settings.durationMin * 60)
+                this.elapsedSec = Math.min(saved.elapsedSec, maxSec)
             }
             if (saved.bandId && Number.isFinite(saved.vfoHz)) {
                 this.bandManager.setVfo(saved.vfoHz, saved.bandId)
             }
             this.bandManager.syncWorkedSet(this.log.workedBandCalls)
             const qsoCount = this.log.qsos.length
-            this.statusMsg = qsoCount > 0
-                ? `Restored saved session (${qsoCount} QSO${qsoCount === 1 ? '' : 's'}) — Click ▶ Run Sim or press F1 to resume`
-                : 'Restored saved session — Click ▶ Run Sim or press F1 to resume'
+            const qsoLabel = `${qsoCount} QSO${qsoCount === 1 ? '' : 's'}`
+            if (this.elapsedSec >= maxSec) {
+                this.statusMsg = `Restored completed session (${qsoLabel}) — Click 📊 UBN to review or File → New Contest`
+            } else {
+                this.statusMsg = qsoCount > 0
+                    ? `Restored saved session (${qsoLabel}) — Click ▶ Run Sim or press F1 to resume`
+                    : 'Restored saved session — Click ▶ Run Sim or press F1 to resume'
+            }
             return true
         } catch {
             return false
@@ -1054,7 +1063,8 @@ export class N1mmApp {
     editQso(id, updates) {
         const qso = this.log.editQso(id, updates)
         if (!qso) return false
-        this.statusMsg = `Updated QSO #${qso.id}: ${qso.call} (${qso.rcvDisplay})`
+        const rowNum = this.log.qsos.indexOf(qso) + 1
+        this.statusMsg = `Updated QSO #${rowNum}: ${qso.call} (${qso.rcvDisplay})`
         this.renderEntry()
         return true
     }
