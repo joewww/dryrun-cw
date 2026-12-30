@@ -144,6 +144,20 @@ test('N1mmMacros expands macros, sanitizes CW text, and computes ESM steps', () 
     assert.deepStrictEqual(s3.keys, ['F3'])
     assert.strictEqual(s3.log, true)
 
+    // RUN ESM: editing/replacing callsign after nrSent=true must resend F5+F2 (not deadlock on F8 Agn?)
+    const sEdit = m.getEsmStep({ opMode: 'RUN', call: 'LU7YW', exchComplete: false, callSent: false, nrSent: true, myCallSent: false, isDupe: false })
+    assert.deepStrictEqual(sEdit.keys, ['F5', 'F2'])
+    assert.strictEqual(sEdit.advanceToNr, true)
+
+    // RUN ESM: manual F5 sent without F2 sends F2 next
+    const sNoNr = m.getEsmStep({ opMode: 'RUN', call: 'LU7YW', exchComplete: false, callSent: true, nrSent: false, myCallSent: false, isDupe: false })
+    assert.deepStrictEqual(sNoNr.keys, ['F2'])
+    assert.strictEqual(sNoNr.advanceToNr, true)
+
+    // RUN ESM: both call & nr sent cleanly with no exchange yet highlights F8 Agn?
+    const sWait = m.getEsmStep({ opMode: 'RUN', call: 'LU7YW', exchComplete: false, callSent: true, nrSent: true, myCallSent: false, isDupe: false })
+    assert.deepStrictEqual(sWait.keys, ['F8'])
+
     // S&P ESM flow
     const sp1 = m.getEsmStep({ opMode: 'SP', call: 'DL6KVA', nr: '', callSent: false, nrSent: false, myCallSent: false, isDupe: false })
     assert.deepStrictEqual(sp1.keys, ['F4'])

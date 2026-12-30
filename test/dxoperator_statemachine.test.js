@@ -149,3 +149,29 @@ test('DxOperator: patience exhaustion sets state to Failed', () => {
     op._DecPatience()
     assert.strictEqual(op.State, OperatorState.Failed)
 })
+
+test('DxOperator: B4 in NeedNr/NeedEnd transitions State to Failed', () => {
+    const op = new DxOperator('LU7YW')
+    op._SetState(OperatorState.NeedNr)
+    op.MsgReceived([StationMessage.B4])
+    assert.strictEqual(op.State, OperatorState.Failed)
+
+    const op2 = new DxOperator('LU7YW')
+    op2._SetState(OperatorState.NeedEnd)
+    op2.MsgReceived([StationMessage.B4])
+    assert.strictEqual(op2.State, OperatorState.Failed)
+})
+
+test('DxOperator: Garbage transitions State to NeedPrevEnd when LIDS=false', () => {
+    const savedLids = DEFAULT.LIDS
+    try {
+        DEFAULT.LIDS = false
+        const op = new DxOperator('LU7YW')
+        op._SetState(OperatorState.NeedQso)
+        op.MsgReceived([StationMessage.Garbage])
+        assert.strictEqual(op.State, OperatorState.NeedPrevEnd)
+    } finally {
+        DEFAULT.LIDS = savedLids
+    }
+})
+
