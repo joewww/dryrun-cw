@@ -30,7 +30,7 @@ export class DxOperator {
         let C0 = My
         let C = His
 
-        let result = this.CallCheckResult.No
+        let result
         let M = Array.from(Array(C.length + 1), () => new Array(C0.length + 1))
 
         for (let y = 0; y < C0.length + 1; y++) M[0][y] = 0
@@ -145,7 +145,6 @@ export class DxOperator {
                 case OperatorState.NeedQso:
                     this._DecPatience()
                     break
-                    0
                 case OperatorState.NeedNr:
                 case OperatorState.NeedCall:
                 case OperatorState.NeedCallNr:
@@ -266,7 +265,7 @@ export class DxOperator {
     // Delay before reply, keying speed and exchange number are functions
     // of the operator's skills      
     GetSendDelay() {
-        let result = 0
+        let result
         if (this.State === OperatorState.NeedPrevEnd)
             result = NEVER
         else if (DEFAULT.RUNMODE === RunMode.Hst) {
@@ -276,7 +275,7 @@ export class DxOperator {
     }
 
     GetReplyTimeout() {
-        let result = 0
+        let result
         if (DEFAULT.RUNMODE === RunMode.Hst)
             result = random.SecondsToBlocks(60 / this.Wpm)
         else result = random.SecondsToBlocks(6 - this.Skills)
@@ -296,18 +295,15 @@ export class DxOperator {
                 if (this.Patience === (FULL_PATIENCE - 1) || (Math.random() < 0.3))
                     return StationMessage.NrQm
                 else return StationMessage.Agn
-                break
             case OperatorState.NeedCall:
                 if ((DEFAULT.RUNMODE === RunMode.Hst) || (Math.random() > 0.5))
                     return StationMessage.DeMyCallNr1
                 else if (Math.random() > 0.25) return StationMessage.DeMyCallNr2
                 else return StationMessage.MyCallNr2
-                break
             case OperatorState.NeedCallNr:
                 if ((DEFAULT.RUNMODE === RunMode.Hst) || (Math.random() > 0.5))
                     return StationMessage.DeMyCall1
                 else return StationMessage.DeMyCall2
-                break
             default: //osNeedEnd:
                 if (this.Patience < (FULL_PATIENCE - 1)) return StationMessage.NR
                 else if ((DEFAULT.RUNMODE === RunMode.Hst) || (Math.random() < 0.9))

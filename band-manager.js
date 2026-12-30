@@ -96,7 +96,7 @@ export class BandManager {
 
     _createStation(band, existing) {
         const raw = this._getRandomCall ? this._getRandomCall() : `W${Math.floor(Math.random() * 9) + 1}AW`
-        let call = ''
+        let call
         let ex1 = ''
         let ex2 = ''
         if (Array.isArray(raw)) {
